@@ -1,4 +1,4 @@
-# CLAUDE.md — InngageSDK (package Swift 2.1.0)
+# CLAUDE.md — InngageSDK (package Swift 2.2.0)
 
 Guia para agentes de IA (e desenvolvedores) trabalhando no **código-fonte da SDK**. Leia antes de alterar qualquer arquivo. Este é o local da **lógica de negócio** da Inngage para iOS — o app de exemplo (`InngageSwift`, no diretório irmão `../InngageSwift`) apenas a consome via `XCLocalSwiftPackageReference "../inngage-ios-swift-2.0.0"`.
 
@@ -7,6 +7,7 @@ Guia para agentes de IA (e desenvolvedores) trabalhando no **código-fonte da SD
 `InngageSDK` é uma biblioteca Swift (Swift Package Manager) para integração com os serviços da Inngage:
 
 - registro de assinante (push) — `POST /v1/subscription/`;
+- atualização de identifier, campos personalizados, contato e identities do assinante (sem efeito de sessão) — `POST /v4/subscription/addCustomField`;
 - event tracking, inclusive eventos de conversão — `POST /v1/events/newEvent/`;
 - reporte de status/abertura de notificação — `POST /v1/notification/`;
 - in-app messages em SwiftUI (normal, com imagem de fundo e rich content / carrossel);
@@ -14,7 +15,7 @@ Guia para agentes de IA (e desenvolvedores) trabalhando no **código-fonte da SD
 
 **Está fora do escopo da SDK:** obter o token FCM/APNs (o app host obtém e passa via `registerSubscriber(fcmToken:)`), pedir permissão de push, arquitetura do app host, telas de demonstração. A SDK é **agnóstica de Firebase** — não adicionar dependência do Firebase aqui.
 
-Nomenclatura: a pasta é `inngage-ios-swift-2.0.0` (nome histórico), o produto/target é `InngageSDK` e a versão reportada ao backend vem de `InngageVersion.current` (`"2.1.0"`).
+Nomenclatura: a pasta é `inngage-ios-swift-2.0.0` (nome histórico), o produto/target é `InngageSDK` e a versão reportada ao backend vem de `InngageVersion.current` (`"2.2.0"`).
 
 ## 2. Stack e comandos
 
@@ -81,9 +82,10 @@ Core/        Fachada pública + composição
   InngageInApp.swift        -> View SwiftUI pública das in-app
   Abstractions.swift        -> protocolos (APIClient, DeviceInfoProvider, AppInfoProvider)
   Providers.swift           -> implementações default dos protocolos + DateTracker
-Models/      DTOs de rede (Encodable): Event, Subscribe, Notification, InApp, RichContent
+Models/      DTOs de rede (Encodable): Event, Subscribe, AddCustomField, Notification, InApp, RichContent
 Services/    Casos de uso (internal)
   SubscriberOrchestrator.swift  -> monta o payload de subscribe (DI via protocolos)
+  CustomFieldService.swift      -> addCustomField v4 (registration da sessão; atualiza o identifier da sessão após sucesso)
   EventService.swift            -> envio de evento (fallback de identifier/registration via sessão)
   NotificationService.swift     -> reporte de status de notificação
   NotificationLinkResolver.swift -> decide a ação para o link do push (deep/inapp/bloqueado), função pura
@@ -122,6 +124,7 @@ O design com `Abstractions` + `Providers` é **protocol-oriented com injeção d
 // Core/InngageSDK.swift
 public class InngageSDK { public static let shared: InngageSDK }
 public func registerSubscriber(appToken:identifier:fcmToken:email:phoneNumber:customFields:requestGeolocation:blockDeepLink:) async throws
+public func addCustomField(appToken:identifier:customFields:email:phoneNumber:identity:) async throws
 public func sendEvent(eventName:appToken:identifier:registration:eventValues:conversionEvent:conversionValue:conversionNotId:) async throws
 public func handleNotificationInteraction(data: [AnyHashable: Any]) async throws
 
@@ -145,7 +148,7 @@ Tudo o mais é `internal` — inclusive `EventService`, `NotificationService`, `
 - **Novos parâmetros públicos** devem ter valor default para não quebrar chamadas existentes.
 - **Semântica do `identifier` opcional:** a API exige identifier; quando o integrador não informa (nil/vazio/em branco), a SDK usa um **identifier anônimo estável** (`UUID` gerado uma vez, persistido em `InngageSession`). Não usar `identifierForVendor` (pode ser `nil` e reseta ao remover todos os apps do vendor → assinante duplicado). O mesmo identifier resolvido é reutilizado por `sendEvent` (fallback) e pelo reporte de abertura. Mudar isso muda a identidade de assinantes em produção — é mudança de contrato.
 - **Erros são propagados** (`async throws` com `InngageError`), nunca engolidos. Novos casos de erro só podem ser adicionados em `InngageError` com nota de versão (integradores podem usar `switch` exaustivo).
-- **Payloads do backend** (`Subscribe`, `Event`, `Notification` e wrappers `registerSubscriberRequest`, `newEventRequest`, `notificationRequest`) são contrato com `api.inngage.com.br`. Nomes de campo em snake_case são intencionais; não renomear sem alinhamento com o backend. Testes de encoding (`testEventEncodesCustomValues`) protegem isso — adicionar equivalentes ao mexer em DTOs.
+- **Payloads do backend** (`Subscribe`, `Event`, `Notification`, `AddCustomField` e wrappers `registerSubscriberRequest`, `newEventRequest`, `notificationRequest`, `fieldsRequest`) são contrato com `api.inngage.com.br`. Nomes de campo em snake_case são intencionais; não renomear sem alinhamento com o backend. Testes de encoding (`testEventEncodesCustomValues`) protegem isso — adicionar equivalentes ao mexer em DTOs.
 - **Formato do payload de push/in-app** consumido por `handleNotificationInteraction` e `InngageInApp` (`notId`, `type` ∈ {`deep`, `inapp`}, `url`, `additional_data.rich_content`, `background_image`) é definido pela plataforma Inngage; tratar chaves ausentes de forma tolerante, nunca com crash.
 - **Chaves de `UserDefaults`** (`inngage.session.*`: `appToken`, `identifier`, `registration`, `anonymousId`, `blockDeepLink`) são persistidas no device do usuário final; renomear exige migração.
 - **Semântica do `blockDeepLink`** (`registerSubscriber`, default `false`): persistido na sessão; reflete sempre o **último** subscribe; quando `true`, `handleNotificationInteraction` não abre `deep` nem `inapp`, mas continua reportando a abertura (`notId`). Não afeta os botões das in-app messages.
@@ -184,6 +187,10 @@ Alterações que toquem estes fluxos exigem testes direcionados e validação no
 5. **Sessão e identidade**
    `InngageSession` (actor) — única fonte de `appToken`/`identifier`/`registration`/`anonymousId`/`blockDeepLink`, persistida em `UserDefaults`. Coberta por `testAnonymousIdentifierIsStable`, `testResolvedIdentifierFallsBackToAnonymous`, `testSessionPersistsAcrossInstances`, `testBlockDeepLink*`.
 
+6. **Atualização de identifier/campos (v4)**
+   `addCustomField(...)` → `CustomFieldService.addCustomField` → lê `InngageSession.registration` → `AddCustomField` (chaves opcionais vazias omitidas; `custom_field` via `AnyCodable`) → `APIClient.postAddCustomField` → `ApiManager.sendAddCustomFieldRequest` → `POST /v4/subscription/addCustomField` (envelope `fieldsRequest`) → só após 2xx: `InngageSession.updateIdentifier`.
+   Semântica: troca o `UUID` anônimo pelo identifier do cliente no login; a API localiza o device pelo `registration` e reivindica o subscriber técnico. A regra de não reverter o identifier para o `UUID` em subscribes posteriores é do backend. Riscos: chamada sem `registerSubscriber` prévio (sem `registration`), `custom_field` vazio (`{}`) — a API responde 400 `custom_field is required and must be a non-empty object.` (validado em 02/12/2026), sessão atualizada em caso de erro. Coberto por `testAddCustomField*`.
+
 ## 7. Processo de trabalho
 
 - **Idioma:** documentação, comentários e mensagens ao usuário em português; identificadores de código em inglês.
@@ -192,7 +199,7 @@ Alterações que toquem estes fluxos exigem testes direcionados e validação no
 - **Testes:** XCTest, com dobles injetados pelos protocolos (`FailingAPIClient`, `CapturingAPIClient`) e `UserDefaults(suiteName:)` isolado por teste. Cada correção de bug ganha um teste que falharia antes. Não testar rede real.
 - **Git:** branches `feat/<slug>`, `fix/<slug>`, `chore/<slug>` a partir de `release` sincronizada; Conventional Commits (`feat(session): ...`, `fix(api): ...`, `test(orchestrator): ...`, `docs(claude): ...`, `chore(repo): ...`); `git add` com caminhos explícitos, nunca `git add .`; sem `--force`, sem amend/rebase/reset/stash automáticos. PRs de `<branch>` → `release` no GitHub.
 - **Papéis das branches e tags:** `release` = integração (base de toda branch de trabalho e destino dos PRs de demanda; merge feito pelo usuário no GitHub). `main` = somente versões publicadas (recebe `release` por PR de promoção com merge commit). Tags `X.Y.Z` + GitHub Release em `main` = o que o SPM entrega aos integradores. Ver "Publicação no SPM" (seção 2) e Estados 12–15 dos gates.
-- **Estado atual do repositório (set/2026):** remote `origin` = `https://github.com/inngage/inngage-ios-swift`. `release` parte da tag `2.0.0`, contém as Rodadas 1 e 2 e o PR #1 (`blockDeepLink`, versão **2.1.0 — ainda não publicada**). `origin/main` continua na tag `2.0.0`. A branch `main` **local** (`Initial Commit`, sem pai) é um resíduo anterior à reconexão com o remoto — não usar como base; será realinhada a `origin/main` na primeira publicação (Estado 13).
+- **Estado atual do repositório (nov/2026):** remote `origin` = `https://github.com/inngage/inngage-ios-swift`. **2.1.0 publicada** (tag `2.1.0` em `main`, via PR #3 de promoção `release`→`main`); `main` local alinhada a `origin/main`. `release` é a base das demandas; a 2.2.0 (`addCustomField` v4) está em desenvolvimento. Próxima demanda prevista: migrar `subscription`, `event` e `notification` para a v4 (atenção ao `platform`: hoje `"iOS"`; a v4 espera `"ios"` e trata valor não reconhecido como "Outros", que não recebe push).
 - **Limite de mudança:** alterar somente o que a demanda pede. Refatorações oportunistas e itens do backlog entram como demanda própria.
 - **Relação com o app de exemplo:** qualquer mudança de API pública exige atualizar `../InngageSwift` (que consome este package localmente) e confirmar que ele compila. O exemplo nunca é fonte de verdade da SDK.
 
