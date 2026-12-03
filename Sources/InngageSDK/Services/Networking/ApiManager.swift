@@ -12,10 +12,15 @@ struct NotificationRequest: Encodable {
     let notificationRequest: Notification
 }
 
+struct AddCustomFieldRequest: Encodable {
+    let fieldsRequest: AddCustomField
+}
+
 enum APIEndpoint: String {
     case subscription = "/v1/subscription/"
     case notification = "/v1/notification/"
     case event = "/v1/events/newEvent/"
+    case addCustomField = "/v4/subscription/addCustomField"
 }
 
 class ApiManager {
@@ -78,5 +83,10 @@ class ApiManager {
     func sendNotificationRequest(notification: Notification) async throws {
         let notificationRequest = NotificationRequest(notificationRequest: notification)
         _ = try await sendRequest(endpoint: .notification, body: notificationRequest)
+    }
+
+    func sendAddCustomFieldRequest(fields: AddCustomField) async throws {
+        let request = AddCustomFieldRequest(fieldsRequest: fields)
+        _ = try await sendRequest(endpoint: .addCustomField, body: request)
     }
 }

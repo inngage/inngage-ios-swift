@@ -6,6 +6,9 @@ final class DefaultAPIClient: APIClient {
     func postSubscription(_ payload: Subscribe) async throws {
         try await api.sendSubscriptionRequest(subscribe: payload)
     }
+    func postAddCustomField(_ payload: AddCustomField) async throws {
+        try await api.sendAddCustomFieldRequest(fields: payload)
+    }
 }
 
 final class DefaultDeviceInfoProvider: DeviceInfoProvider {

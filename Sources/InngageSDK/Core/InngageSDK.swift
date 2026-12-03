@@ -9,6 +9,7 @@ public class InngageSDK {
     private let notificationService = NotificationService()
 
     private let orchestrator = SubscriberOrchestrator()
+    private let customFieldService = CustomFieldService()
 
     private let session = InngageSession.shared
 
@@ -47,6 +48,27 @@ public class InngageSDK {
             registrationToken: fcmToken
         )
         try await orchestrator.register(input: input)
+    }
+
+    /// Atualiza o identifier (ex.: troca o UUID anônimo pelo e-mail/CPF/id do
+    /// cliente após o login), campos personalizados e contato do subscriber.
+    /// Usa o `registration` do último `registerSubscriber` para localizar o device.
+    public func addCustomField(
+        appToken: String,
+        identifier: String,
+        customFields: [String: Any],
+        email: String? = nil,
+        phoneNumber: String? = nil,
+        identity: [String: String]? = nil
+    ) async throws {
+        try await customFieldService.addCustomField(
+            appToken: appToken,
+            identifier: identifier,
+            customFields: customFields,
+            email: email,
+            phoneNumber: phoneNumber,
+            identity: identity
+        )
     }
 
     public func sendEvent(
