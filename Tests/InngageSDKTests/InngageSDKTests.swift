@@ -16,12 +16,15 @@ final class InngageSDKTests: XCTestCase {
     private struct FailingAPIClient: APIClient {
         struct Boom: Error {}
         func postSubscription(_ payload: Subscribe) async throws { throw Boom() }
+        func postAddCustomField(_ payload: AddCustomField) async throws { throw Boom() }
     }
 
     /// APIClient que sucede e captura o payload enviado (itens 4/10).
     private final class CapturingAPIClient: APIClient {
         var captured: Subscribe?
+        var capturedFields: AddCustomField?
         func postSubscription(_ payload: Subscribe) async throws { captured = payload }
+        func postAddCustomField(_ payload: AddCustomField) async throws { capturedFields = payload }
     }
 
     // MARK: - Tests
@@ -190,5 +193,95 @@ final class InngageSDKTests: XCTestCase {
         let values = json?["event_values"] as? [String: Any]
         XCTAssertEqual(values?["k"] as? String, "v")
         XCTAssertEqual(values?["n"] as? Int, 3)
+    }
+
+    // MARK: - addCustomField (v4)
+
+    /// O payload vai envelopado em `fieldsRequest`, com os tipos de `custom_field` preservados.
+    func testAddCustomFieldEncodesFullPayload() throws {
+        let fields = AddCustomField(
+            app_token: "t", identifier: "maria@exemplo.com", registration: "fcm",
+            custom_field: ["plano": "premium", "pontos": 1250, "vip": true],
+            email: "maria@exemplo.com", phone_number: "5511999998888",
+            identity: ["vtex": "7a3c9f1e"]
+        )
+        let data = try JSONEncoder().encode(AddCustomFieldRequest(fieldsRequest: fields))
+        let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let body = root?["fieldsRequest"] as? [String: Any]
+
+        XCTAssertEqual(body?["app_token"] as? String, "t")
+        XCTAssertEqual(body?["identifier"] as? String, "maria@exemplo.com")
+        XCTAssertEqual(body?["registration"] as? String, "fcm")
+        XCTAssertEqual(body?["email"] as? String, "maria@exemplo.com")
+        XCTAssertEqual(body?["phone_number"] as? String, "5511999998888")
+        XCTAssertEqual(body?["identity"] as? [String: String], ["vtex": "7a3c9f1e"])
+
+        let custom = body?["custom_field"] as? [String: Any]
+        XCTAssertEqual(custom?["plano"] as? String, "premium")
+        XCTAssertEqual(custom?["pontos"] as? Int, 1250)
+        XCTAssertEqual(custom?["vip"] as? Bool, true)
+    }
+
+    /// Opcionais vazios são omitidos (a API v4 pede omissão, nunca `""`/`null`/`{}`);
+    /// `custom_field` é obrigatório e vai sempre, mesmo vazio.
+    func testAddCustomFieldOmitsEmptyOptionalKeys() throws {
+        let fields = AddCustomField(
+            app_token: "t", identifier: "u", registration: "",
+            custom_field: [:], email: nil, phone_number: "", identity: [:]
+        )
+        let data = try JSONEncoder().encode(fields)
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        XCTAssertEqual(Set(json?.keys.map { $0 } ?? []), ["app_token", "identifier", "custom_field"])
+        XCTAssertEqual((json?["custom_field"] as? [String: Any])?.isEmpty, true)
+    }
+
+    /// Envia o registration da sessão e, após sucesso, troca só o identifier (persistido).
+    func testAddCustomFieldSendsSessionRegistrationAndUpdatesIdentifier() async throws {
+        let defaults = makeIsolatedDefaults("inngage.tests.addCustomField.success")
+        let session = InngageSession(defaults: defaults)
+        await session.update(appToken: "app", identifier: "anon-uuid", registration: "fcm", blockDeepLink: true)
+
+        let api = CapturingAPIClient()
+        let sut = CustomFieldService(api: api, session: session)
+        try await sut.addCustomField(
+            appToken: "app", identifier: "maria@exemplo.com",
+            customFields: [:], email: nil, phoneNumber: nil, identity: nil
+        )
+
+        XCTAssertEqual(api.capturedFields?.registration, "fcm")
+        XCTAssertEqual(api.capturedFields?.identifier, "maria@exemplo.com")
+
+        let identifier = await session.identifier
+        let appToken = await session.appToken
+        let registration = await session.registration
+        let blockDeepLink = await session.blockDeepLink
+        XCTAssertEqual(identifier, "maria@exemplo.com")
+        XCTAssertEqual(appToken, "app")
+        XCTAssertEqual(registration, "fcm")
+        XCTAssertTrue(blockDeepLink)
+
+        let reloaded = InngageSession(defaults: defaults)
+        let reloadedIdentifier = await reloaded.identifier
+        XCTAssertEqual(reloadedIdentifier, "maria@exemplo.com")
+    }
+
+    /// Falha na API propaga o erro e não altera o identifier da sessão.
+    func testAddCustomFieldFailureKeepsSession() async {
+        let session = InngageSession(defaults: makeIsolatedDefaults("inngage.tests.addCustomField.failure"))
+        await session.update(appToken: "app", identifier: "anon-uuid", registration: "fcm")
+
+        let sut = CustomFieldService(api: FailingAPIClient(), session: session)
+        do {
+            try await sut.addCustomField(
+                appToken: "app", identifier: "maria@exemplo.com",
+                customFields: [:], email: nil, phoneNumber: nil, identity: nil
+            )
+            XCTFail("addCustomField deveria propagar o erro da API")
+        } catch {
+            // esperado
+        }
+
+        let identifier = await session.identifier
+        XCTAssertEqual(identifier, "anon-uuid")
     }
 }

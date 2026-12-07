@@ -52,6 +52,14 @@ actor InngageSession {
         defaults.set(blockDeepLink, forKey: Key.blockDeepLink)
     }
 
+    /// Atualiza e persiste só o identifier — usado por `addCustomField`, que troca
+    /// o UUID anônimo pelo identifier do cliente sem tocar em appToken,
+    /// registration ou blockDeepLink.
+    func updateIdentifier(_ identifier: String) {
+        self.identifier = identifier
+        defaults.set(identifier, forKey: Key.identifier)
+    }
+
     /// Identifier anônimo estável — gerado uma única vez e persistido.
     ///
     /// Usa um `UUID` (e não `identifierForVendor`) porque o vendor id pode ser

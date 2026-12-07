@@ -3,6 +3,7 @@ import UIKit
 
 protocol APIClient {
     func postSubscription(_ payload: Subscribe) async throws
+    func postAddCustomField(_ payload: AddCustomField) async throws
 }
 
 protocol AppInfoProvider {
